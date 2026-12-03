@@ -1105,3 +1105,20 @@ td.usage .u-val { text-align: right; }
 .ev-side .argo-table td:nth-child(2) { width: 44%; }
 .ev-side .argo-table td:nth-child(2) .pill { max-width: 100%; overflow: hidden; text-overflow: ellipsis; display: inline-block; vertical-align: middle; }
 .ev-side .argo-table td:nth-child(3) { width: 84px; text-align: right; padding-left: 6px; }
+
+/* Helm release actions: the ⋮ column on each row and the Rollback / Upgrade tabs. */
+#table td.row-menu { width: 40px; text-align: center; padding-top: 0; padding-bottom: 0; }
+.row-menu-btn { border: 0; background: transparent; color: var(--faint); border-radius: 6px; padding: 2px 9px;
+  font-size: 17px; line-height: 1.2; cursor: pointer; }
+#table tr:hover .row-menu-btn { color: var(--muted); }
+.row-menu-btn:hover, .row-menu-btn:focus-visible { color: var(--text); background: var(--row-hover); }
+.helm-note { margin: 10px 16px; font-size: var(--fs-sm); }
+.pane .tools.helm-go { margin-top: 4px; border-bottom: 0; border-top: 1px solid var(--line); }
+.helm-ver { min-width: 280px; max-width: 100%; }
+.helm-upgrade textarea.code { min-height: 260px; }
+.helm-status { margin: 8px 16px 0; font-size: var(--fs-sm); color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; }
+.helm-status:empty { display: none; }
+.helm-status.ok { color: var(--ok); }
+.helm-status.warn { color: var(--warn); }
+.helm-status.bad { color: var(--bad); }
+.hist td.pick { width: 28px; }

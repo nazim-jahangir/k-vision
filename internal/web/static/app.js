@@ -1158,9 +1158,16 @@ async function openHelm(row, tab, revision) {
   }
   const r = row.helm;
   tab = tab || "values";
+  if (tab === "rollback" || tab === "upgrade") revision = 0; // both act on the release as it is now
   $("#panelKind").replaceChildren(ctxTag(row.context, true), ` Helm release · ${r.namespace}`);
   $("#panelTitle").textContent = r.name; hideOwners();
-  const tabs = [["values", "Values"], ["all", "All values"], ["manifest", "Manifest"], ["notes", "Notes"], ["history", "History"]];
+  const tabs = [["values", "Values"], ["all", "All values"], ["manifest", "Manifest"], ["notes", "Notes"], ["history", "History"],
+    ["rollback", "Rollback"], ["upgrade", "Upgrade"]];
+  const hb = (label, fn, cls) => el("button", { type: "button", class: cls || "", text: label, onclick: fn });
+  $("#panelActions").replaceChildren(hb("Rollback…", () => openHelm(row, "rollback")), hb("Upgrade…", () => openHelm(row, "upgrade")),
+    hb("Copy name", () => copy(r.name)), el("span", { style: "flex:1" }), hb("Delete…", () => helmDelete(row), "danger"));
+  const openKey = `${row.context}|${r.namespace}/${r.name}|${tab}|${revision || 0}`;
+  S.helmOpen = openKey;
   $("#panelTabs").replaceChildren(...tabs.map(([id, label]) => el("button", { role: "tab", type: "button",
     "aria-selected": String(tab === id), text: label, onclick: () => openHelm(row, id, revision) })));
   const body = $("#panelBody");
@@ -1174,6 +1181,9 @@ async function openHelm(row, tab, revision) {
     d.appVersion ? el("span", { class: "muted", text: `app ${d.appVersion}` }) : null,
     el("span", { class: "muted", text: `revision ${d.revision}${revision ? " (older)" : ""} · ${ageOf(d.updated)} ago` }),
     d.chartSource ? el("a", { href: d.chartSource, target: "_blank", rel: "noopener", text: "chart source" }) : null);
+  if (S.helmOpen !== openKey) return; // another release or tab was opened meanwhile
+  if (tab === "rollback") return body.replaceChildren(helmRollbackView(row, d, head));
+  if (tab === "upgrade") return helmUpgradeView(row, d, head, body, openKey);
   const text = (t, empty) => t ? yamlPre(t) : el("div", { class: "empty", text: empty });
   let view;
   if (tab === "values") view = text(d.values, "No values were set for this release; it uses the chart's defaults (see All values).");
@@ -1188,6 +1198,156 @@ async function openHelm(row, tab, revision) {
   const copyBtn = tab !== "history" ? el("button", { type: "button", class: "ghost small", text: "Copy",
     onclick: () => copy(tab === "values" ? d.values : tab === "all" ? d.allValues : tab === "manifest" ? d.manifest : d.notes) }) : null;
   body.replaceChildren(el("div", { class: "pane" }, el("div", { class: "tools" }, head, el("span", { class: "grow" }), copyBtn), view));
+}
+
+// ------------------------------------------------------------------ helm actions
+// Rollback, upgrade and delete run the helm CLI on the server (kube/helm_actions.go).
+// Each needs the release name typed; the server checks it before helm runs.
+const HELM_MANAGED = "If Terraform, Argo CD or another tool manages this release, it may undo this change on its next run.";
+
+function helmMenu(e, row) {
+  e.preventDefault();
+  closeMenu();
+  const item = (label, fn, cls) => el("button", { type: "button", class: "menu-item" + (cls ? " " + cls : ""),
+    onclick: () => { closeMenu(); fn(); } }, label);
+  menuEl = el("div", { class: "menu", role: "menu" },
+    el("div", { class: "menu-head", text: row.name }),
+    item("Rollback…", () => openHelm(row, "rollback")),
+    item("Upgrade…", () => openHelm(row, "upgrade")),
+    el("div", { class: "menu-sep" }),
+    item("Delete…", () => helmDelete(row), "danger-item"));
+  document.body.append(menuEl);
+  // From the ⋮ button: open under it, right-aligned; from a right-click: at the pointer.
+  const btn = e.currentTarget && e.currentTarget.classList && e.currentTarget.classList.contains("row-menu-btn") ? e.currentTarget.getBoundingClientRect() : null;
+  const r = menuEl.getBoundingClientRect();
+  const x = btn ? btn.right - r.width : e.clientX, y = btn ? btn.bottom + 4 : e.clientY;
+  menuEl.style.left = Math.max(8, Math.min(x, innerWidth - r.width - 8)) + "px";
+  menuEl.style.top = Math.max(8, Math.min(y, innerHeight - r.height - 8)) + "px";
+  setTimeout(() => document.addEventListener("pointerdown", (ev) => { if (!menuEl || !menuEl.contains(ev.target)) closeMenu(); }, { once: true }), 0);
+}
+
+// After a change: the list and the drawer show the new revision.
+function helmChanged(row, tab) {
+  load();
+  openHelm(row, tab || "history");
+}
+
+function helmRollbackView(row, d, head) {
+  const older = d.history.filter((h) => h.revision !== d.history[0].revision);
+  if (!older.length) return el("div", { class: "pane" }, el("div", { class: "tools" }, head),
+    el("div", { class: "empty" }, el("strong", { text: "Nothing to roll back to" }), "This release has only one revision."));
+  let pick = older[0].revision;
+  const btn = el("button", { type: "button", class: "primary" });
+  const label = () => { btn.textContent = `Roll back to revision ${pick}…`; };
+  label();
+  btn.onclick = () => helmRollback(row, d.history.find((h) => h.revision === pick));
+  const rows = older.map((h, i) => {
+    const radio = el("input", { type: "radio", name: "helmRev", value: String(h.revision), checked: i === 0, "aria-label": `Revision ${h.revision}` });
+    radio.onchange = () => { pick = h.revision; label(); };
+    return el("tr", { onclick: () => { radio.checked = true; pick = h.revision; label(); } },
+      el("td", { class: "pick" }, radio),
+      el("td", { class: "mono", text: String(h.revision) }), el("td", {}, el("span", { class: "pill " + (h.health || ""), text: h.status })),
+      el("td", { class: "mono", text: h.chartVersion }), el("td", { class: "mono", text: h.appVersion || "-" }),
+      el("td", { class: "mono", text: ageOf(h.updated) + " ago" }), el("td", { text: h.description || "" }));
+  });
+  return el("div", { class: "pane" },
+    el("div", { class: "tools" }, head),
+    el("p", { class: "muted helm-note", text: `Now at revision ${d.history[0].revision} (chart ${d.history[0].chartVersion}). Rolling back re-applies the chosen revision's manifest and values as a new revision, so it can be undone the same way.` }),
+    el("table", { class: "hist" }, el("thead", {}, el("tr", {}, ["", "REV", "STATUS", "CHART", "APP", "UPDATED", "DESCRIPTION"].map((t) => el("th", { text: t })))),
+      el("tbody", {}, rows)),
+    el("div", { class: "tools helm-go" }, el("span", { class: "grow muted", text: HELM_MANAGED }), btn));
+}
+
+async function helmRollback(row, h) {
+  const r = row.helm;
+  const yes = await ask({ title: `Roll back ${r.name} to revision ${h.revision}?`,
+    text: `Helm re-applies revision ${h.revision} (chart ${h.chartVersion}${h.appVersion ? ", app " + h.appVersion : ""}) in ${r.namespace} as a new revision, and runs the chart's rollback hooks. ${HELM_MANAGED}`,
+    want: r.name, ok: "Roll back", danger: true });
+  if (yes == null) return;
+  try {
+    const res = await post("/api/helm/rollback", { context: row.context, namespace: r.namespace, name: r.name, revision: h.revision, confirm: yes });
+    toast(res.ok.charAt(0).toUpperCase() + res.ok.slice(1));
+  } catch (e) { return toast(e.message, true); }
+  helmChanged(row);
+}
+
+async function helmUpgradeView(row, d, head, body, openKey) {
+  body.replaceChildren(el("div", { class: "pane" }, el("div", { class: "tools" }, head),
+    el("div", { class: "empty", text: "Looking for versions of this chart in your helm repos…" })));
+  const load1 = (refresh) => api("/api/helm/upgrade-info?" + qs({ context: row.context, namespace: d.namespace, name: d.name, refresh: refresh ? "1" : "" }));
+  let info;
+  try { info = await load1(false); }
+  catch (e) { return body.replaceChildren(el("div", { class: "empty" }, el("strong", { text: "Could not load" }), e.message)); }
+  if (S.helmOpen !== openKey) return;
+  const sel = el("select", { class: "helm-ver", "aria-label": "Chart version" });
+  const status = el("div", { class: "helm-status", role: "status" });
+  const ta = el("textarea", { class: "code", spellcheck: "false", id: "yamlEdit" });
+  ta.value = info.values || "";
+  const dry = el("button", { type: "button", text: "Dry run" });
+  const go = el("button", { type: "button", class: "primary", text: "Upgrade…" });
+  const refresh = el("button", { type: "button", class: "ghost small", text: "Refresh repos",
+    title: "helm repo update: refreshes the repo index on this machine (does not touch the cluster)" });
+  const fill = () => {
+    sel.replaceChildren(...info.versions.map((v, i) => el("option", { value: String(i),
+      text: `${v.chart} ${v.version}${v.appVersion ? " · app " + v.appVersion : ""}${v.version === info.chartVersion ? " (current)" : ""}` })));
+    // Start on the newest version of the repo that carries the current version, else the first.
+    const cur = info.versions.findIndex((v) => v.version === info.chartVersion);
+    const repo = cur >= 0 ? info.versions[cur].chart : null;
+    const first = repo ? info.versions.findIndex((v) => v.chart === repo) : 0;
+    sel.value = String(Math.max(0, first));
+    const none = !info.versions.length;
+    sel.disabled = dry.disabled = go.disabled = none;
+    status.className = "helm-status" + (info.note ? " warn" : "");
+    status.textContent = info.note || "";
+  };
+  fill();
+  refresh.onclick = async () => {
+    refresh.disabled = true; refresh.textContent = "Refreshing…";
+    try { info = { ...(await load1(true)), values: info.values }; fill(); }
+    catch (e) { status.className = "helm-status bad"; status.textContent = e.message; }
+    refresh.disabled = false; refresh.textContent = "Refresh repos";
+  };
+  const choice = () => info.versions[parseInt(sel.value, 10)];
+  const req = (extra) => ({ context: row.context, namespace: d.namespace, name: d.name, chart: choice().chart, version: choice().version, values: ta.value, ...extra });
+  dry.onclick = async () => {
+    dry.disabled = true; status.className = "helm-status"; status.textContent = "Dry run: asking the API server…";
+    try { const res = await post("/api/helm/upgrade", req({ dryRun: true })); status.className = "helm-status ok"; status.textContent = res.ok; }
+    catch (e) { status.className = "helm-status bad"; status.textContent = e.message; }
+    dry.disabled = false;
+  };
+  go.onclick = async () => {
+    const v = choice();
+    const yes = await ask({ title: `Upgrade ${d.name}?`,
+      text: `${d.chart} ${d.chartVersion} → ${v.chart} ${v.version} in ${d.namespace}, with the values in the editor (they replace the current ones). ${HELM_MANAGED}`,
+      want: d.name, ok: "Upgrade", danger: true });
+    if (yes == null) return;
+    go.disabled = dry.disabled = true; status.className = "helm-status"; status.textContent = "Upgrading…";
+    try {
+      const res = await post("/api/helm/upgrade", req({ confirm: yes }));
+      toast(res.ok.charAt(0).toUpperCase() + res.ok.slice(1));
+    } catch (e) { status.className = "helm-status bad"; status.textContent = e.message; go.disabled = dry.disabled = false; return; }
+    helmChanged(row);
+  };
+  body.replaceChildren(el("div", { class: "pane helm-upgrade" },
+    el("div", { class: "tools" }, head),
+    el("div", { class: "tools" }, el("label", { class: "muted", text: "Version" }), sel, refresh, el("span", { class: "grow" })),
+    el("div", { class: "muted helm-note", text: "Values (user-supplied, as helm get values shows them). They are passed with -f and replace the current ones; leave them as they are to keep them." }),
+    ta, status,
+    el("div", { class: "tools helm-go" }, el("span", { class: "grow muted", text: HELM_MANAGED }), dry, go)));
+}
+
+async function helmDelete(row) {
+  const r = row.helm;
+  const yes = await ask({ title: `Delete release ${r.name}?`,
+    text: `helm uninstall: deletes the release ${r.name} in ${r.namespace} and every object it created (chart ${r.chart}-${r.chartVersion}), and its revision history. This cannot be rolled back. ${HELM_MANAGED}`,
+    want: r.name, ok: "Delete", danger: true });
+  if (yes == null) return;
+  try {
+    const res = await post("/api/helm/uninstall", { context: row.context, namespace: r.namespace, name: r.name, confirm: yes });
+    toast(res.ok.charAt(0).toUpperCase() + res.ok.slice(1));
+  } catch (e) { return toast(e.message, true); }
+  closePanel();
+  load();
 }
 
 // ------------------------------------------------------------------ splitters
@@ -1946,6 +2106,7 @@ function columns() {
     c.push({ name: col, get: (r) => (r.cells || {})[col] ?? "", cls: numeric ? "num mono" : "mono" });
   }
   if (!(S.kind && S.kind.helm)) c.push({ name: "AGE", get: (r) => r.age, key: (r) => -new Date(r.created).getTime(), cls: "num mono" });
+  if (S.kind && S.kind.helm === "releases") c.push({ name: "", get: () => "", cls: "row-menu" });
   return c;
 }
 
@@ -2016,7 +2177,8 @@ function render() {
             onclick: (e) => { e.stopPropagation(); S.onlyCtx = group; S.sel = -1; render(); } }) : null))));
     }
     const picked = S.picked.has(rowKey(r));
-    const tr = el("tr", { class: (i === S.sel ? "sel" : "") + (picked ? " picked" : ""), onclick: () => { S.sel = i; render(); S.helm ? openHelm(r) : openPanel(r); } });
+    const tr = el("tr", { class: (i === S.sel ? "sel" : "") + (picked ? " picked" : ""), onclick: () => { S.sel = i; render(); S.helm ? openHelm(r) : openPanel(r); },
+      oncontextmenu: S.helm === "releases" ? (e) => helmMenu(e, r) : null });
     for (const c of cols) {
       const v = String(c.get(r) ?? "");
       let td;
@@ -2026,6 +2188,8 @@ function render() {
       } else if (c.cls === "status") td = el("td", { class: "status-cell" }, el("span", { class: "pill " + (r.health || ""), text: v || "—", title: v }));
       else if (c.cls === "ctx") td = el("td", {}, ctxTag(r.context));
       else if (c.cls === "usage") td = usageCell(v, c.name);
+      else if (c.cls === "row-menu") td = el("td", { class: "row-menu" }, el("button", { type: "button", class: "row-menu-btn", text: "⋮",
+        "aria-label": `Actions for ${r.name}`, title: "Rollback, upgrade or delete", onclick: (e) => { e.stopPropagation(); helmMenu(e, r); } }));
       else if (c.cls === "ns-link") td = el("td", { class: "ns-link" }, el("a", { href: "#", text: v, title: `Show only ${v}`,
         onclick: (e) => { e.preventDefault(); e.stopPropagation(); S.ns = v; $("#ns").value = v; store.set("ns", v); syncNs(); load(); } }));
       else {

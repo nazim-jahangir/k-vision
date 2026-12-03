@@ -372,6 +372,10 @@ func (s *server) routes() http.Handler {
 	})
 	api("GET /api/helm/charts", s.helmCharts)
 	api("GET /api/helm/release", s.helmRelease)
+	api("GET /api/helm/upgrade-info", s.helmUpgradeInfo)
+	api("POST /api/helm/rollback", s.helmRollback)
+	api("POST /api/helm/upgrade", s.helmUpgrade)
+	api("POST /api/helm/uninstall", s.helmUninstall)
 	api("POST /api/secret", s.secret)
 	api("GET /api/configmap", s.configmap)
 	api("GET /api/forwards", func(*http.Request) (any, error) { return kube.Forwards(), nil })
@@ -664,6 +668,88 @@ func (s *server) helmCharts(r *http.Request) (any, error) {
 	ctx, cancel := timeout(r, 30*time.Second)
 	defer cancel()
 	return c.HelmCharts(ctx, q(r, "namespace"))
+}
+
+// Helm writes run the helm CLI (kube/helm_actions.go). Rollback, upgrade and uninstall
+// change a whole release, so like delete and apply they need the release's name typed;
+// the server checks it before helm runs. The dry run and the upgrade info are reads.
+type helmReq struct {
+	Context   string `json:"context"`
+	Namespace string `json:"namespace"`
+	Name      string `json:"name"`
+	Revision  int    `json:"revision,omitempty"`
+	Chart     string `json:"chart,omitempty"`
+	Version   string `json:"version,omitempty"`
+	Values    string `json:"values,omitempty"`
+	DryRun    bool   `json:"dryRun,omitempty"`
+	Confirm   string `json:"confirm,omitempty"`
+}
+
+func (s *server) helmBody(r *http.Request, named bool) (helmReq, *kube.Cluster, error) {
+	var h helmReq
+	if err := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 4<<20)).Decode(&h); err != nil {
+		return h, nil, fmt.Errorf("bad request: %w", err)
+	}
+	if named {
+		if err := s.named(target{Name: h.Name, Confirm: h.Confirm}); err != nil {
+			return h, nil, err
+		}
+	}
+	c, _, err := s.resolve(h.Context, "")
+	return h, c, err
+}
+
+func (s *server) helmUpgradeInfo(r *http.Request) (any, error) {
+	c, _, err := s.resolve(q(r, "context"), "")
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := timeout(r, 2*time.Minute)
+	defer cancel()
+	return c.HelmUpgradeInfo(ctx, q(r, "namespace"), q(r, "name"), q(r, "refresh") == "1")
+}
+
+func (s *server) helmRollback(r *http.Request) (any, error) {
+	h, c, err := s.helmBody(r, true)
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := timeout(r, 5*time.Minute)
+	defer cancel()
+	return ok(fmt.Sprintf("rolled %s back to revision %d", h.Name, h.Revision)), c.HelmRollback(ctx, h.Namespace, h.Name, h.Revision)
+}
+
+func (s *server) helmUpgrade(r *http.Request) (any, error) {
+	h, c, err := s.helmBody(r, false)
+	if err != nil {
+		return nil, err
+	}
+	// A dry run changes nothing, so only the real upgrade needs the name typed.
+	if !h.DryRun {
+		if err := s.named(target{Name: h.Name, Confirm: h.Confirm}); err != nil {
+			return nil, err
+		}
+	}
+	ctx, cancel := timeout(r, 6*time.Minute)
+	defer cancel()
+	out, err := c.HelmUpgrade(ctx, h.Namespace, h.Name, h.Chart, h.Version, h.Values, h.DryRun)
+	if err != nil {
+		return nil, err
+	}
+	if h.DryRun {
+		return map[string]any{"ok": out, "dryRun": true}, nil
+	}
+	return map[string]any{"ok": fmt.Sprintf("upgraded %s to %s %s", h.Name, h.Chart, h.Version), "output": out}, nil
+}
+
+func (s *server) helmUninstall(r *http.Request) (any, error) {
+	h, c, err := s.helmBody(r, true)
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := timeout(r, 5*time.Minute)
+	defer cancel()
+	return ok("deleted release " + h.Name), c.HelmUninstall(ctx, h.Namespace, h.Name)
 }
 
 func (s *server) helmRelease(r *http.Request) (any, error) {

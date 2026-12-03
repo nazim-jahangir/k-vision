@@ -118,6 +118,38 @@ func TestDeleteAndApplyNeedTheName(t *testing.T) {
 	}
 }
 
+// Helm rollback, upgrade and uninstall change a whole release: like delete, the
+// release name must be typed, and the server refuses before helm ever runs. A fake helm
+// that records calls proves it was not called. A dry run needs no name.
+func TestHelmWritesNeedTheName(t *testing.T) {
+	_, h := testServer(t)
+	dir := t.TempDir()
+	calls := filepath.Join(dir, "calls")
+	bin := filepath.Join(dir, "helm")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\nprintf '%s\\n' \"$*\" >> "+calls+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("KV_HELM", bin)
+	hdr := map[string]string{"X-KC-Token": "tok", "Origin": "http://127.0.0.1:7788"}
+	for _, path := range []string{"/api/helm/rollback", "/api/helm/upgrade", "/api/helm/uninstall"} {
+		for _, ctx := range []string{"shop-prod", "kind-local"} {
+			w := do(h, "POST", path, `{"context":"`+ctx+`","namespace":"apps","name":"web","revision":1,"chart":"acme/web","version":"1.0.0","confirm":"wrong"}`, hdr)
+			if w.Code != http.StatusPreconditionFailed || !strings.Contains(w.Body.String(), "type web and confirm") {
+				t.Fatalf("%s on %s without the name: %d %s", path, ctx, w.Code, w.Body)
+			}
+		}
+	}
+	if b, _ := os.ReadFile(calls); len(b) != 0 {
+		t.Fatalf("helm ran without a confirmation: %s", b)
+	}
+	// The dry run is not refused for the missing name (it fails later, reaching the
+	// unreachable test cluster for the release).
+	w := do(h, "POST", "/api/helm/upgrade", `{"context":"shop-prod","namespace":"apps","name":"web","chart":"acme/web","version":"1.0.0","dryRun":true}`, hdr)
+	if strings.Contains(w.Body.String(), "confirmation required") {
+		t.Fatalf("dry run asked for the name: %d %s", w.Code, w.Body)
+	}
+}
+
 func TestSafeContextNeedsNoTypedName(t *testing.T) {
 	s, _ := testServer(t)
 	if err := s.confirmed(target{Context: "kind-local", Name: "web"}); err != nil {
