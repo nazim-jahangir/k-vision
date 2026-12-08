@@ -1122,3 +1122,24 @@ td.usage .u-val { text-align: right; }
 .helm-status.warn { color: var(--warn); }
 .helm-status.bad { color: var(--bad); }
 .hist td.pick { width: 28px; }
+
+/* Pod Details tab (a Properties view): label/value rows, expandable lists, volumes, containers. */
+.pd { padding: 6px 16px 24px; display: flex; flex-direction: column; gap: 18px; overflow: auto; container-type: inline-size; }
+.pd-sec { display: flex; flex-direction: column; }
+.pd-sec h3 { margin: 6px 0 4px; font-size: var(--fs-lg); font-weight: 600; }
+.pd-row { display: grid; grid-template-columns: minmax(110px, 30%) minmax(0, 1fr); gap: 14px; padding: 8px 0; border-bottom: 1px solid var(--line); align-items: baseline; }
+.pd-k { color: var(--muted); font-size: var(--fs-md); }
+.pd-v { min-width: 0; overflow-wrap: anywhere; font-size: var(--fs-md); }
+.pd-v a { color: var(--accent); }
+.pd-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.pd-chip { font: var(--fs-sm) var(--font-mono); background: var(--sunken); border: 1px solid var(--line); border-radius: 6px; padding: 2px 8px; overflow-wrap: anywhere; }
+.pd-chip.off { color: var(--warn); border-color: var(--warn); background: var(--warn-bg); }
+.pd-more > summary { cursor: pointer; color: var(--text); }
+.pd-more > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+.pd-more[open] > summary { margin-bottom: 6px; }
+.pd-list { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 3px; }
+.pd-img { overflow-wrap: anywhere; }
+.pd-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); vertical-align: middle; }
+.pd-dot.ok { background: var(--ok); }
+.pd-dot.warn { background: var(--warn); }
+@container (max-width: 520px) { .pd-row { grid-template-columns: minmax(0, 1fr); gap: 2px; } }

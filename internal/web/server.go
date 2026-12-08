@@ -296,6 +296,7 @@ func (s *server) routes() http.Handler {
 	api("GET /api/node-pods", s.nodePods)
 	api("GET /api/volume-links", s.volumeLinks)
 	api("GET /api/owners", s.owners)
+	api("GET /api/pod-details", s.podDetails)
 	api("POST /api/create", s.create)
 	api("GET /api/files", s.listFiles)
 	mux.HandleFunc("GET /api/files/download", s.guard(s.downloadFile))
@@ -1153,6 +1154,17 @@ func (s *server) nodePods(r *http.Request) (any, error) {
 }
 
 // owners: the object's controller chain upward (Pod -> ReplicaSet -> Deployment, ...).
+// podDetails: the pod's Details tab (properties, node pool, volumes). A read.
+func (s *server) podDetails(r *http.Request) (any, error) {
+	c, _, err := s.resolve(q(r, "context"), "")
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := timeout(r, 20*time.Second)
+	defer cancel()
+	return c.PodDetails(ctx, q(r, "namespace"), q(r, "name"))
+}
+
 func (s *server) owners(r *http.Request) (any, error) {
 	c, k, err := s.resolve(q(r, "context"), q(r, "kind"))
 	if err != nil {

@@ -2353,13 +2353,13 @@ function openPanel(row, tab) {
   const isPod = kind.id === "pods";
   const hasData = kind.id === "secrets" || kind.id === "configmaps";
   const isVol = kind.id === "persistentvolumeclaims" || kind.id === "persistentvolumes";
-  S.panel = { row, kind, tab: tab || (isPod && row.health && row.health !== "ok" ? "why" : hasData ? "data"
+  S.panel = { row, kind, tab: tab || (isPod && row.health && row.health !== "ok" ? "why" : isPod ? "details" : hasData ? "data"
     : kind.id === "nodes" ? "pods" : isVol ? "links" : "yaml") };
   $("#panel").hidden = false;
   $("#panelKind").replaceChildren(ctxTag(row.context, true), ` ${kind.kind}${row.namespace ? " · " + row.namespace : ""}`);
   $("#panelTitle").textContent = row.name;
   showOwners(row, kind);
-  const tabs = isPod ? [["why", "Why?"], ["yaml", "YAML"], ["logs", "Logs"], ["shell", "Shell"], ["files", "Files"]]
+  const tabs = isPod ? [["details", "Details"], ["why", "Why?"], ["yaml", "YAML"], ["logs", "Logs"], ["shell", "Shell"], ["files", "Files"]]
     : kind.id === "nodes" ? [["pods", "Pods"], ["yaml", "YAML"], ["shell", "Node shell"], ["files", "Files"]]
     : isVol ? [["links", kind.id === "persistentvolumes" ? "Claim & pods" : "Volume & pods"], ["yaml", "YAML"]]
     : hasData ? [["data", kind.id === "secrets" ? "Values" : "Data"], ["yaml", "YAML"]] : [["yaml", "YAML"]];
@@ -2421,6 +2421,8 @@ async function showTab() {
           el("span", { class: "grow muted", text: "If someone changes this object before you apply, the apply is refused instead of overwriting their change." }),
           el("button", { type: "button", class: "primary", text: "Apply…", onclick: () => apply(row, ta.value) })),
         ta));
+    } else if (tab === "details") {
+      await showPodDetails(row, body);
     } else if (tab === "pods") {
       await showNodePods(row, body);
     } else if (tab === "links") {
@@ -2587,6 +2589,79 @@ function podSection(pods, ctx, title, none) {
 
 // Open one object in its list: the kind's section, narrowed to the name, row selected
 // and its details open. Namespaced objects outside the chosen namespaces add theirs.
+// The pod's Details tab, a Properties view: who controls it, where it runs (node, node
+// pool, instance type, zone), its service account, QoS, conditions, scheduling rules,
+// volumes by type and containers. Every name opens that object in its own list.
+function agoLong(t) {
+  const sec = Math.max(0, (Date.now() - new Date(t).getTime()) / 1000);
+  if (!isFinite(sec)) return "";
+  const d = Math.floor(sec / 86400), h = Math.floor(sec % 86400 / 3600), m = Math.floor(sec % 3600 / 60);
+  return (d ? `${d}d ${h}h` : h ? `${h}h ${m}m` : `${m}m`) + " ago";
+}
+async function showPodDetails(row, body) {
+  const d = await api("/api/pod-details?" + qs({ context: row.context, namespace: row.namespace, name: row.name }));
+  if (!S.panel || S.panel.row !== row || S.panel.tab !== "details") return; // another pod or tab opened meanwhile
+  const go = (kindQ, ns, name) => el("a", { href: "#", text: name, onclick: (e) => { e.preventDefault(); goToObject(kindQ, row.context, ns, name); } });
+  const chips = (items) => el("div", { class: "pd-chips" }, items.map((x) => typeof x === "string" ? el("span", { class: "pd-chip", text: x }) : x));
+  const more = (count, label, list) => !count ? el("span", { class: "muted", text: "none" })
+    : el("details", { class: "pd-more" }, el("summary", { text: `${count} ${label}${count === 1 ? "" : "s"}` }), list);
+  const rows = [];
+  const prop = (k, v) => { if (v != null && v !== "") rows.push(el("div", { class: "pd-row" }, el("div", { class: "pd-k", text: k }), el("div", { class: "pd-v" }, v))); };
+  const created = new Date(d.created);
+  prop("Created", `${agoLong(d.created)} (${created.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "medium" })})`);
+  prop("Name", el("span", { class: "mono", text: d.name }));
+  prop("Namespace", el("a", { href: "#", text: d.namespace, title: `Show only ${d.namespace}`, onclick: (e) => {
+    e.preventDefault(); S.ns = d.namespace; $("#ns").value = d.namespace; store.set("ns", d.namespace); syncNs(); load(); } }));
+  const labels = Object.entries(d.labels || {});
+  prop("Labels", more(labels.length, "label", chips(labels.map(([k, v]) => `${k}=${v}`))));
+  if (d.annotations) prop("Annotations", el("span", { class: "muted", text: `${d.annotations} (see YAML)` }));
+  prop("Controlled By", d.controlledBy ? el("span", {}, el("span", { class: "muted", text: kindLabel(d.controlledBy.kind) + " " }), go(d.controlledBy.kind, d.namespace, d.controlledBy.name))
+    : el("span", { class: "muted", text: "nothing: deleting this pod does not bring it back" }));
+  prop("Status", el("span", { class: "pill " + (d.health || ""), text: d.phase + (d.reason ? ` (${d.reason})` : "") }));
+  if (d.node) prop("Node", go("nodes", "", d.node));
+  if (d.nodePool) {
+    const poolKind = d.nodePoolSource === "karpenter.sh/nodepool" ? "nodepools.karpenter.sh" : null;
+    prop("Node Pool", el("span", {}, poolKind && findKind(poolKind) ? go(poolKind, "", d.nodePool) : el("span", { text: d.nodePool }),
+      el("span", { class: "muted", text: `  ${d.nodePoolSource}` })));
+  }
+  const where = [d.instanceType, d.capacityType, d.zone].filter(Boolean).join(" · ");
+  if (where) prop("Instance", el("span", { class: "mono", text: where }));
+  if (d.nodeError) prop("Node info", el("span", { class: "muted", text: `could not read the node: ${d.nodeError}` }));
+  prop("Pod IP", d.podIP ? el("span", { class: "mono", text: d.podIP }) : null);
+  if ((d.podIPs || []).length > 1) prop("Pod IPs", chips(d.podIPs));
+  prop("Host IP", d.hostIP ? el("span", { class: "mono", text: d.hostIP }) : null);
+  prop("Service Account", go("serviceaccounts", d.namespace, d.serviceAccount));
+  prop("QoS Class", d.qosClass);
+  if (d.priorityClass) prop("Priority Class", `${d.priorityClass}${d.priority != null ? ` (${d.priority})` : ""}`);
+  prop("Restart Policy", d.restartPolicy);
+  prop("Conditions", chips(d.conditions.map((c) => el("span", { class: "pd-chip" + (c.status === "True" ? "" : " off"),
+    title: [c.status, c.reason, c.message].filter(Boolean).join(" · "), text: c.type + (c.status === "True" ? "" : ` (${c.status})`) }))));
+  const sel = Object.entries(d.nodeSelector || {});
+  prop("Node Selector", sel.length ? chips(sel.map(([k, v]) => `${k}: ${v}`)) : el("span", { class: "muted", text: "none" }));
+  prop("Tolerations", more(d.tolerations.length, "toleration", el("ul", { class: "pd-list" }, d.tolerations.map((t) => el("li", { class: "mono", text: t })))));
+  if ((d.affinity || []).length) prop("Affinity", el("ul", { class: "pd-list" }, d.affinity.map((a) => el("li", { text: a }))));
+
+  const vols = d.volumes.map((g) => el("div", { class: "pd-row" }, el("div", { class: "pd-k", text: g.type }), el("div", { class: "pd-v" },
+    more(g.volumes.length, "volume", el("ul", { class: "pd-list" }, g.volumes.map((v) => el("li", {},
+      el("span", { class: "mono", text: v.name }),
+      v.link ? el("span", {}, el("span", { class: "muted", text: " → " }), go(v.link.kind, d.namespace, v.link.name))
+        : v.source ? el("span", { class: "muted", text: ` · ${v.source}` }) : null)))))));
+  const ctr = (list) => list.map((c) => el("div", { class: "pd-row" },
+    el("div", { class: "pd-k" }, el("span", { class: "pd-dot " + (c.ready ? "ok" : c.state.startsWith("terminated: Completed") ? "" : "warn") }), " ", c.name),
+    el("div", { class: "pd-v" }, el("div", { class: "mono pd-img", text: c.image }),
+      el("div", { class: "muted", text: `${c.state}${c.restarts ? ` · ${c.restarts} restart${c.restarts === 1 ? "" : "s"}` : ""}` }))));
+  const section = (title, kids) => el("section", { class: "pd-sec" }, el("h3", { text: title }), kids);
+  body.replaceChildren(el("div", { class: "pd" },
+    section("Properties", rows),
+    section("Pod Volumes", vols.length ? vols : [el("p", { class: "muted", text: "No volumes." })]),
+    (d.initContainers || []).length ? section("Init Containers", ctr(d.initContainers)) : null,
+    section("Containers", ctr(d.containers))));
+}
+function kindLabel(id) {
+  const k = findKind(id);
+  return k ? k.kind : id.split(".")[0];
+}
+
 async function goToObject(kindQ, ctx, ns, name) {
   const k = findKind(kindQ);
   if (!k) return toast(`This cluster has no ${kindQ}.`, true);
