@@ -758,6 +758,13 @@ svg.cmap.focusing .rm-edges g.lit .rm-elabel { opacity: 1; fill: var(--text); }
 .set-row { display: flex; gap: 20px; align-items: center; justify-content: space-between; padding: 12px 0; border-top: 1px solid var(--line); }
 .set-row p { margin: 2px 0 0; font-size: var(--fs-sm); }
 .set-row > :last-child { flex: none; }
+/* Software Update sheet */
+.upd { display: grid; gap: 8px; min-width: min(520px, 80vw); }
+.upd p { margin: 0; }
+.upd-head { font-weight: 600; font-size: 15px; }
+.upd-notes { max-height: 240px; overflow: auto; margin: 4px 0; padding: 10px 12px; background: var(--code);
+  border: 1px solid var(--line); border-radius: 8px; white-space: pre-wrap; font-size: var(--fs-sm); }
+.upd-err { color: var(--bad); }
 .set-btns { display: flex; gap: 6px; }
 .keys-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 18px; }
 .keys-grid h4 { margin: 0 0 6px; font-size: var(--fs-sm); color: var(--faint); text-transform: uppercase; letter-spacing: .06em; }

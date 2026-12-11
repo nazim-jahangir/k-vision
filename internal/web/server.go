@@ -306,6 +306,9 @@ func (s *server) routes() http.Handler {
 	api("POST /api/files/save", s.saveFile)
 	api("POST /api/files/reveal", s.revealFile)
 	api("POST /api/open-app-file", s.openAppFile)
+	api("GET /api/update/check", s.updateCheck)
+	api("POST /api/update/install", s.updateInstall)
+	api("POST /api/update/open-releases", s.openReleases)
 	api("GET /api/everything", s.everything)
 	api("GET /api/clustermap", func(r *http.Request) (any, error) {
 		c, _, err := s.resolve(q(r, "context"), "")

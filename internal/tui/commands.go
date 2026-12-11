@@ -266,6 +266,7 @@ func Guide(width int) string {
 		{"kv --context payments-dev nodes", "start on another cluster"},
 		{"kv ui", "desktop window on 127.0.0.1"},
 		{"kv restart", "quit and reopen the K-Vision window (after an update or an SSO login)"},
+		{"kv update", "install the newest release from GitHub (--check: only look, -y: don't ask)"},
 		{"kv help", "this guide"},
 	} {
 		fmt.Fprintf(&b, "  %s  %s\n", stCmd.Render(fmt.Sprintf("%-34s", l[0])), stDim.Render(l[1]))

@@ -144,8 +144,17 @@ Other useful commands in the repository:
 
 ## Updating
 
-Install the new version exactly like the first time, over the old one. Your settings, removed clusters and the
-audit log are kept. Then restart it: `kv restart` (on a Mac also K-Vision menu → **Restart K-Vision**).
+K-Vision can update itself from the GitHub releases:
+
+- **Window:** K-Vision menu → **Check for Updates…** (or Settings → Updates). If there is a newer release, **Install
+  and restart** downloads it, checks it against the release's `SHA256SUMS`, replaces the app and reopens it.
+- **Terminal:** `kv update` (asks first), `kv update --check` (only looks), `kv update -y` (no questions).
+
+On a Mac the whole `K-Vision.app` is replaced, so `kv` (a link into the app) is updated with it. It needs write
+access to the folder the app is in (it is yours when `install.sh` put it there).
+
+Or install the new version exactly like the first time, over the old one. Either way your settings, removed clusters
+and the audit log are kept. After a manual install, restart it: `kv restart` (on a Mac also K-Vision menu → **Restart K-Vision**).
 
 ## First start
 

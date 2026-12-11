@@ -3086,7 +3086,7 @@ function toast(msg, err) {
 // ------------------------------------------------------------------ app menu
 // The native window's menu bar (menu_darwin.m) sends its items here.
 window.kcMenu = (action) => {
-  if (!$("#welcome").hidden && !["settings", "shortcuts", "filter-help", "cli-help", "audit-log", "app-log", "backups", "home", "palette"].includes(action) && !action.startsWith("theme-")) return;
+  if (!$("#welcome").hidden && !["settings", "shortcuts", "filter-help", "cli-help", "audit-log", "app-log", "backups", "home", "palette", "check-updates"].includes(action) && !action.startsWith("theme-")) return;
   closePalette();
   const openFile = (which) => post("/api/open-app-file", { which }).catch((e) => toast(e.message, true));
   ({
@@ -3101,6 +3101,7 @@ window.kcMenu = (action) => {
     "filter-help": () => { if ($("#filterArea").hidden) leaveOverview(); if ($("#filterHelp").hidden) toggleFilterHelp(); },
     "cli-help": showCliHelp,
     "audit-log": () => openFile("audit-log"), "app-log": () => openFile("app-log"), backups: () => openFile("backups"),
+    "check-updates": showUpdates,
   }[action] || (() => {}))();
 };
 
@@ -3132,6 +3133,8 @@ function showSettings() {
       seg("Platform namespaces", store.get("mapSystem") === "1" ? "1" : "0", [["0", "Hide"], ["1", "Show"]], (v) => { store.set("mapSystem", v === "1" ? "1" : null); if (S.map && S.mapScope === "cluster") showMap(null, "cluster"); })),
     row("Clusters", `${S.contexts.length} in the list${hiddenN > 0 ? `, ${hiddenN} hidden` : ""}. Every cluster except local ones (kind, minikube, Docker Desktop…) is protected: deletes and other changes need the name typed.`,
       el("button", { type: "button", text: "Manage clusters…", onclick: () => { $("#sheet").hidden = true; showClusters(); } })),
+    row("Updates", "Looks for a newer release on GitHub and installs it (same as kv update).",
+      el("button", { type: "button", text: "Check for updates…", onclick: () => { $("#sheet").hidden = true; showUpdates(); } })),
     row("Records", "Every change is written to the audit log.",
       el("div", { class: "set-btns" },
         el("button", { type: "button", text: "Audit log", onclick: () => window.kcMenu("audit-log") }),
@@ -3149,9 +3152,59 @@ function showShortcuts() {
 }
 function showCliHelp() {
   const cmds = [["kv", "Terminal UI on the current cluster"], ["kv deploy", "Start on a kind (any name, short name or plural)"], ["kv --context NAME", "Start on another cluster"],
-    ["kv ui", "Open this window"], ["kv help", "The full guide: keys, filter syntax, commands"], ["kv --version", "Version"]];
+    ["kv ui", "Open this window"], ["kv update", "Install the newest release (--check only looks)"], ["kv help", "The full guide: keys, filter syntax, commands"], ["kv --version", "Version"]];
   sheet("Terminal Commands", el("p", { class: "muted", text: "kv is on your PATH (~/.local/bin). Inside the terminal UI, type : for commands like :ctx, :ns, :logs, :all." }),
     el("dl", { class: "cli-list" }, cmds.flatMap(([c, w]) => [el("dt", {}, el("code", { text: c })), el("dd", { text: w })])));
+}
+
+// ------------------------------------------------------------------ updates
+// Check for Updates… (app menu, Settings): asks the server, which asks GitHub. With a
+// newer release: notes + Install and restart; the server downloads it, checks it
+// against SHA256SUMS, swaps it in and restarts the app. Notes are release text from
+// GitHub, shown as plain text.
+let updateBusy = false;
+async function showUpdates() {
+  const box = el("div", { class: "upd" }, el("p", { class: "muted", text: "Checking for updates…" }));
+  const close = sheet("Software Update", box);
+  const set = (...kids) => box.replaceChildren(...kids.filter(Boolean));
+  const releasesBtn = () => el("button", { type: "button", text: "Open releases page",
+    onclick: () => post("/api/update/open-releases", {}).catch((e) => toast(e.message, true)) });
+  let st;
+  try { st = await api("/api/update/check"); } catch (e) {
+    return set(el("p", { class: "upd-err", text: "Could not check for updates: " + e.message }),
+      el("div", { class: "row" }, releasesBtn(), el("button", { type: "button", class: "primary", text: "OK", onclick: close })));
+  }
+  if (!st.available) {
+    return set(el("p", { class: "upd-head", text: "K-Vision is up to date." }),
+      el("p", { class: "muted", text: `You have version ${st.current}, the latest release.` }),
+      el("div", { class: "row" }, el("button", { type: "button", class: "primary", text: "OK", onclick: close })));
+  }
+  const install = el("button", { type: "button", class: "primary", text: "Install and restart", disabled: !st.canInstall || updateBusy });
+  const later = el("button", { type: "button", text: "Later", onclick: close });
+  const progress = el("p", { class: "muted", hidden: true });
+  install.onclick = async () => {
+    updateBusy = true;
+    install.disabled = later.disabled = true;
+    progress.hidden = false;
+    progress.textContent = "Downloading and installing… this takes a minute. K-Vision restarts by itself when it's done.";
+    try {
+      const r = await post("/api/update/install", { version: st.latest });
+      progress.textContent = `K-Vision ${r.version} is installed. Restarting…`;
+    } catch (e) {
+      updateBusy = false;
+      later.disabled = false;
+      install.disabled = false;
+      progress.className = "upd-err";
+      progress.textContent = "The update failed: " + e.message;
+    }
+  };
+  set(el("p", { class: "upd-head", text: `K-Vision ${st.latest} is available.` }),
+    el("p", { class: "muted", text: `You have ${st.current}.` + (st.published ? ` Released ${st.published}.` : "") }),
+    st.notes ? el("pre", { class: "upd-notes", text: st.notes }) : null,
+    st.canInstall ? el("p", { class: "muted", text: `Replaces ${st.target}. Open shells, logs and port-forwards close when it restarts.` })
+      : el("p", { class: "upd-err", text: `This copy can't update itself: ${st.reason}.` }),
+    progress,
+    el("div", { class: "row" }, releasesBtn(), later, install));
 }
 
 // ------------------------------------------------------------------ pod usage

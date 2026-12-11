@@ -3,6 +3,8 @@
 package main
 
 import (
+	"bufio"
+	"context"
 	"flag"
 	"fmt"
 	"os"
@@ -18,6 +20,7 @@ import (
 
 	"github.com/njahangirov/kube-console/internal/kube"
 	"github.com/njahangirov/kube-console/internal/tui"
+	"github.com/njahangirov/kube-console/internal/update"
 	"github.com/njahangirov/kube-console/internal/version"
 	"github.com/njahangirov/kube-console/internal/web"
 	"github.com/njahangirov/kube-console/internal/window"
@@ -37,6 +40,10 @@ func main() {
 	args := flag.Args()
 	if len(args) > 0 && (args[0] == "help" || args[0] == "-h" || args[0] == "--help") {
 		fmt.Print(tui.Guide(width()))
+		return
+	}
+	if len(args) > 0 && args[0] == "update" {
+		runUpdate(args[1:]) // needs no kubeconfig
 		return
 	}
 	mgr, err := kube.NewManager()
@@ -149,6 +156,106 @@ func restartApp() {
 		fail(err)
 	}
 	fmt.Println("K-Vision is open.")
+}
+
+// runUpdate is `kv update`: look for a newer release on GitHub and install it in
+// place of this copy (the app bundle on macOS, so the window updates too).
+//
+//	kv update          check, ask, install, offer to restart an open window
+//	kv update --check  only say whether there is one
+//	kv update -y       no questions
+func runUpdate(args []string) {
+	fs := flag.NewFlagSet("update", flag.ExitOnError)
+	check := fs.Bool("check", false, "only check, don't install")
+	yes := fs.Bool("y", false, "install (and restart an open window) without asking")
+	fs.BoolVar(yes, "yes", false, "same as -y")
+	_ = fs.Parse(args)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
+	defer cancel()
+	fmt.Println("Checking for updates…")
+	st, rel, err := update.Check(ctx)
+	if err != nil {
+		fail(err)
+	}
+	if !st.Available {
+		fmt.Printf("K-Vision %s is up to date (latest release: %s).\n", st.Current, st.Latest)
+		return
+	}
+	fmt.Printf("K-Vision %s is available (you have %s", st.Latest, st.Current)
+	if st.Published != "" {
+		fmt.Printf("; released %s", st.Published)
+	}
+	fmt.Println(").")
+	if st.ReleaseURL != "" {
+		fmt.Println("Release notes:", st.ReleaseURL)
+	}
+	if *check {
+		return
+	}
+	if !st.CanInstall {
+		fail(fmt.Errorf("can't update this copy: %s", st.Reason))
+	}
+	if !*yes && !askYes(fmt.Sprintf("Install it now (replaces %s)? [y/N] ", st.Target), false) {
+		fmt.Println("Not installed.")
+		return
+	}
+	res, err := update.Install(ctx, rel, func(s string) { fmt.Println(s) })
+	if err != nil {
+		fail(err)
+	}
+	fmt.Printf("K-Vision %s is installed.\n", res.Version)
+	if !uiRunsFrom(res.Target) {
+		return // no window, or one from another copy (e.g. a second install)
+	}
+	if *yes || askYes("The K-Vision window is open and still runs the old version. Restart it now? [Y/n] ", true) {
+		if err := update.Restart(res.Kv); err != nil {
+			fail(err)
+		}
+		fmt.Println("Restarting K-Vision…")
+		return
+	}
+	fmt.Println("Run `kv restart` when you're ready to use it.")
+}
+
+// uiRunsFrom reports whether a running `kv ui` was started from path (the app
+// bundle or binary an update just replaced).
+func uiRunsFrom(path string) bool {
+	var b []byte
+	var err error
+	if runtime.GOOS == "windows" {
+		b, err = exec.Command("powershell", "-NoProfile", "-Command",
+			`Get-CimInstance Win32_Process -Filter "Name='kv.exe'" | ForEach-Object { $_.CommandLine }`).Output()
+	} else {
+		b, err = exec.Command("ps", "-axo", "args=").Output()
+	}
+	if err != nil {
+		return len(runningUI()) > 0 // can't tell which copy: assume it's this one
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		line = strings.TrimSpace(strings.Trim(strings.TrimSpace(line), `"`))
+		if strings.HasSuffix(line, " ui") && strings.Contains(line, path) {
+			return true
+		}
+	}
+	return false
+}
+
+// askYes asks a yes/no question on the terminal; Enter takes def.
+func askYes(q string, def bool) bool {
+	fmt.Print(q)
+	line, err := bufio.NewReader(os.Stdin).ReadString('\n')
+	if err != nil && line == "" {
+		fmt.Println()
+		return false // no terminal (piped, closed): never install unasked
+	}
+	switch strings.ToLower(strings.TrimSpace(line)) {
+	case "":
+		return def
+	case "y", "yes":
+		return true
+	}
+	return false
 }
 
 // runningUI lists the process ids of running `kv ui` (the app runs that too).

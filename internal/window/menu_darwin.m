@@ -101,6 +101,7 @@ void kcInstallMenu(const char *appName, const char *version, const char *tagline
 	NSMenuItem *about = item([@"About " stringByAppendingString:name], @selector(about:), @"");
 	about.target = kcTarget;
 	[app addItem:about];
+	[app addItem:page(@"Check for Updates…", @"check-updates", @"", 0)];
 	[app addItem:[NSMenuItem separatorItem]];
 	[app addItem:page(@"Settings…", @"settings", @",", CMD)];
 	[app addItem:[NSMenuItem separatorItem]];
